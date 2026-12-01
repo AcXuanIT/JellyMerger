@@ -21,6 +21,8 @@ namespace JellyMerger.SoftPhysics
         [Range(0f, 30f)] public float SkinDamping = 7f;         // tắt rung bề mặt
         [Min(0f)] public float AreaCompliance = 0.000005f;      // 0 = giữ diện tích cứng tuyệt đối
         [Range(0f, 1f)] public float EdgeStiffness = 0.2f;
+        [Range(0.3f, 1.5f)] public float MaxDeformation = 0.5f;          // độ lệch tối đa so với dáng nghỉ (theo bán kính)
+        [Range(0f, 1f)] public float DeformationStiffness = 0.2f;
 
         [Header("Va chạm")]
         [Range(0f, 1f)] public float WallRestitution = 0.25f;
@@ -45,22 +47,33 @@ namespace JellyMerger.SoftPhysics
         public float Width = 5.4f;
         public float FloorY = -4.6f;
         public float CeilingY = 6f;
-        public float CornerBevel = 0.55f;
+        public float CornerRadius = 0.9f;     // bán kính bo hai góc đáy
 
         // Cấp độ
         public float BaseRadius = 0.32f;
         public float RadiusGrowth = 1.22f;
         public int MaxLevel = 10;
 
+        /// <summary>Gia tốc ngang kéo mọi khối về giữa, ép chúng sát nhau (dùng cho hàng chờ).</summary>
+        public float CenterPull;
+
+        /// <summary>Tỉ lệ ngang/dọc mà các khối trong thế giới này hướng tới (1 = tròn).</summary>
+        public float RestAspect = 1f;
+        public float MorphSpeed = 4f;
+
+        /// <summary>Không cho các khối chồng lên nhau, giữ thành một hàng ngang.</summary>
+        public bool SingleRow;
+
         /// <summary>Cả thế giới ngủ khi mọi khối đứng yên, tránh khối ngủ lơ lửng khi mất điểm tựa.</summary>
         public bool IsSleeping { get; private set; }
-        public event Action<SoftBlob> Merged;
+        /// <summary>Tham số: hai khối cũ và khối mới.</summary>
+        public event Action<SoftBlob, SoftBlob, SoftBlob> Merged;
 
         private readonly List<(SoftBlob a, SoftBlob b)> _merges = new List<(SoftBlob, SoftBlob)>();
         private Vector2[] _gradients = new Vector2[64];
         private float _accumulator;
         private float _quietTime;
-        private int _nextId = 1;
+        private static int _nextId = 1;   // dùng chung để Id không trùng giữa các thế giới
 
         public SoftPhysicsWorld(JellyPhysicsParams parameters = null)
         {
@@ -75,9 +88,36 @@ namespace JellyMerger.SoftPhysics
         {
             level = Mathf.Clamp(level, 1, MaxLevel);
             var blob = new SoftBlob(_nextId++, level, RadiusForLevel(level), position, velocity, ParticlesForLevel(level));
+            if (RestAspect > 1f)
+            {
+                blob.LockUpright = true;
+                blob.SetAspect(RestAspect);
+                blob.ResetToRestShape();
+            }
             Bodies.Add(blob);
             Wake();
             return blob;
+        }
+
+        public void Remove(SoftBlob blob)
+        {
+            if (Bodies.Remove(blob)) Wake();
+        }
+
+        /// <summary>Nhận một khối từ thế giới khác, giữ nguyên hình dạng và đặt vận tốc mới.</summary>
+        public void Adopt(SoftBlob blob, Vector2 velocity)
+        {
+            blob.IsEntering = false;
+            blob.LockUpright = RestAspect > 1f;
+            blob.PendingMerge = false;
+            for (int i = 0; i < blob.ParticleCount; i++)
+            {
+                blob.PreviousPoints[i] = blob.Points[i];
+                blob.Velocities[i] = velocity;
+            }
+            blob.CenterVelocity = velocity;
+            Bodies.Add(blob);
+            Wake();
         }
 
         public void Clear()
@@ -128,10 +168,12 @@ namespace JellyMerger.SoftPhysics
                 {
                     SolveEdges(b);
                     SolveArea(b, dt);
+                    LimitDeformation(b);
                 }
                 for (int i = 0; i < Bodies.Count; i++)
                     for (int j = i + 1; j < Bodies.Count; j++)
                         SolvePair(Bodies[i], Bodies[j], iteration == 0);
+                if (SingleRow) SolveRow();
                 // Thành bình giải sau cùng để không bị va chạm khác đẩy xuyên ra ngoài
                 foreach (var b in Bodies) SolveWalls(b);
             }
@@ -154,6 +196,9 @@ namespace JellyMerger.SoftPhysics
             if (b.MergeCooldown > 0f) b.MergeCooldown -= dt;
             b.Growth = Mathf.MoveTowards(b.Growth, 1f, Params.MergeGrowSpeed * dt);
             b.AreaLambda = 0f;
+            // Đổi dần dáng nghỉ, ví dụ viên dẹt trong hàng chờ nở tròn lại khi xuống bình
+            if (b.Aspect != RestAspect)
+                b.SetAspect(Mathf.MoveTowards(b.Aspect, RestAspect, MorphSpeed * dt));
             b.RefreshGeometry();
 
             int n = b.ParticleCount;
@@ -173,6 +218,8 @@ namespace JellyMerger.SoftPhysics
             float skinBlend = 1f - Mathf.Exp(-Params.SkinDamping * dt);
             float airDamping = Mathf.Exp(-Params.LinearDamping * dt);
             float cos = Mathf.Cos(b.MaterialAngle), sin = Mathf.Sin(b.MaterialAngle);
+            // Lực gom về giữa, giảm dần khi tới gần tâm để không rung
+            float pull = -Mathf.Clamp(b.Center.x / 0.3f, -1f, 1f) * CenterPull;
 
             for (int i = 0; i < n; i++)
             {
@@ -183,6 +230,7 @@ namespace JellyMerger.SoftPhysics
                 Vector2 s = b.RestShape[i] * b.Growth;
                 Vector2 goal = b.Center + new Vector2(s.x * cos - s.y * sin, s.x * sin + s.y * cos);
                 v += (goal - b.Points[i]) * (Params.SkinStiffness * dt);
+                v.x += pull * dt;
                 v.y += Params.Gravity * dt;
                 v *= airDamping;
 
@@ -196,11 +244,11 @@ namespace JellyMerger.SoftPhysics
 
         private void SolveEdges(SoftBlob b)
         {
-            float target = b.RestEdgeLength * b.Growth;
             int n = b.ParticleCount;
             for (int i = 0; i < n; i++)
             {
                 int j = (i + 1) % n;
+                float target = b.RestEdges[i] * b.Growth;
                 Vector2 d = b.Points[j] - b.Points[i];
                 float length = d.magnitude;
                 if (length < 1e-6f) continue;
@@ -235,34 +283,108 @@ namespace JellyMerger.SoftPhysics
             for (int i = 0; i < n; i++) b.Points[i] += _gradients[i] * deltaLambda;
         }
 
+        // Chặn biến dạng quá mức, tránh khối bị thắt eo rồi mắc kẹt giữa các khối khác
+        private void LimitDeformation(SoftBlob b)
+        {
+            if (b.Growth < 1f || b.Growth > 1f) return;   // khối vừa merge được tự do đổi dáng
+
+            int n = b.ParticleCount;
+            if (_gradients.Length < n) _gradients = new Vector2[n];
+
+            Vector2 center = Vector2.zero;
+            for (int i = 0; i < n; i++) center += b.Points[i];
+            center /= n;
+
+            float limit = b.Radius * Params.MaxDeformation;
+            float cos = Mathf.Cos(b.MaterialAngle), sin = Mathf.Sin(b.MaterialAngle);
+            Vector2 total = Vector2.zero;
+            bool exceeded = false;
+            for (int i = 0; i < n; i++)
+            {
+                Vector2 s = b.RestShape[i];
+                Vector2 goal = center + new Vector2(s.x * cos - s.y * sin, s.x * sin + s.y * cos);
+                Vector2 offset = goal - b.Points[i];
+                float distance = offset.magnitude;
+                Vector2 correction = Vector2.zero;
+                if (distance > limit)
+                {
+                    correction = offset * ((distance - limit) / distance * Params.DeformationStiffness);
+                    exceeded = true;
+                }
+                _gradients[i] = correction;
+                total += correction;
+            }
+            if (!exceeded) return;
+
+            // Trừ trung bình để ràng buộc không tự đẩy cả khối đi
+            total /= n;
+            for (int i = 0; i < n; i++) b.Points[i] += _gradients[i] - total;
+        }
+
         private void SolveWalls(SoftBlob b)
         {
             float skin = Params.SkinThickness;
             float halfWidth = Width * 0.5f - skin;
             float floor = FloorY + skin;
             float ceiling = CeilingY - skin;
-            float bevel = CornerBevel;
+            float corner = Mathf.Max(0f, CornerRadius - skin);
+            float cornerX = halfWidth - corner;
+            float cornerY = floor + corner;
 
             for (int i = 0; i < b.ParticleCount; i++)
             {
                 Vector2 p = b.Points[i];
-                if (p.x < -halfWidth) { p.x = -halfWidth; b.WallHits[i] |= 2; }
-                if (p.x > halfWidth) { p.x = halfWidth; b.WallHits[i] |= 2; }
+                if (!b.IsEntering)
+                {
+                    if (p.x < -halfWidth) { p.x = -halfWidth; b.WallHits[i] |= 2; }
+                    if (p.x > halfWidth) { p.x = halfWidth; b.WallHits[i] |= 2; }
+                }
                 if (p.y < floor) { p.y = floor; b.WallHits[i] |= 1; }
                 if (p.y > ceiling) p.y = ceiling;
 
-                // Góc vát đáy bình
-                float dx = Mathf.Abs(p.x) - (halfWidth - bevel);
-                float dy = floor + bevel - p.y;
-                if (dx > 0f && dy > 0f && dx + dy > bevel)
+                // Góc đáy bo tròn
+                float ax = Mathf.Abs(p.x);
+                if (!b.IsEntering && ax > cornerX && p.y < cornerY)
                 {
-                    float push = (dx + dy - bevel) * 0.5f;
-                    p.x -= Mathf.Sign(p.x) * push;
-                    p.y += push;
-                    b.WallHits[i] |= 1;
+                    float dx = ax - cornerX, dy = p.y - cornerY;
+                    float distanceSq = dx * dx + dy * dy;
+                    if (distanceSq > corner * corner)
+                    {
+                        float k = corner / Mathf.Sqrt(distanceSq);
+                        p.x = Mathf.Sign(p.x) * (cornerX + dx * k);
+                        p.y = cornerY + dy * k;
+                        b.WallHits[i] |= 1;
+                    }
                 }
                 b.Points[i] = p;
             }
+        }
+
+        // Hai tâm gần nhau quá theo phương ngang (một khối đang trèo lên khối kia) thì đẩy ngang ra
+        private void SolveRow()
+        {
+            for (int i = 0; i < Bodies.Count; i++)
+                for (int j = i + 1; j < Bodies.Count; j++)
+                {
+                    SoftBlob a = Bodies[i], b = Bodies[j];
+                    // RestShape[0] là điểm ngoài cùng bên phải: nửa chiều dài của dáng nghỉ
+                    float minimum = (a.RestShape[0].x * a.Growth + b.RestShape[0].x * b.Growth) * 0.8f;
+                    float dx = b.Center.x - a.Center.x;
+                    float deficit = minimum - Mathf.Abs(dx);
+                    if (deficit <= 0f) continue;
+
+                    float shift = (dx >= 0f ? 0.5f : -0.5f) * deficit * 0.08f;
+                    Translate(a, -shift);
+                    Translate(b, shift);
+                }
+        }
+
+        private static void Translate(SoftBlob blob, float dx)
+        {
+            for (int i = 0; i < blob.ParticleCount; i++) blob.Points[i].x += dx;
+            blob.Center.x += dx;
+            blob.BoundsMin.x += dx;
+            blob.BoundsMax.x += dx;
         }
 
         // Va chạm đỉnh - cạnh giữa hai khối
@@ -417,7 +539,10 @@ namespace JellyMerger.SoftPhysics
             // Vòng biên bị sụp hoặc lộn ngược: dựng lại hình nghỉ
             if (b.Area < b.TargetArea * 0.2f) b.ResetToRestShape();
 
-            return speedSq / b.ParticleCount < Params.SleepSpeed * Params.SleepSpeed
+            if (b.IsEntering && b.BoundsMin.x >= -Width * 0.5f && b.BoundsMax.x <= Width * 0.5f)
+                b.IsEntering = false;
+
+            return !b.IsEntering && speedSq / b.ParticleCount < Params.SleepSpeed * Params.SleepSpeed
                    && Mathf.Approximately(b.Growth, 1f);
         }
 
@@ -429,7 +554,7 @@ namespace JellyMerger.SoftPhysics
                 Bodies.Remove(a);
                 Bodies.Remove(b);
                 Bodies.Add(merged);
-                Merged?.Invoke(merged);
+                Merged?.Invoke(a, b, merged);
             }
             _merges.Clear();
         }
@@ -463,6 +588,12 @@ namespace JellyMerger.SoftPhysics
             merged.RefreshGeometry();
             merged.Growth = Mathf.Clamp(Mathf.Sqrt(Mathf.Abs(merged.Area) / merged.RestArea), 0.6f, 1.25f);
             merged.MergeCooldown = Params.MergeCooldown;
+            if (RestAspect > 1f)
+            {
+                merged.LockUpright = true;
+                merged.SetAspect(RestAspect);
+            }
+            merged.IsEntering = a.IsEntering || b.IsEntering;
             return merged;
         }
 

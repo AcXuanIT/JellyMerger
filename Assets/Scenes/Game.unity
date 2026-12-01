@@ -253,6 +253,8 @@ MonoBehaviour:
     SkinDamping: 7
     AreaCompliance: 0.000005
     EdgeStiffness: 0.2
+    MaxDeformation: 0.5
+    DeformationStiffness: 0.2
     WallRestitution: 0.25
     FloorFriction: 5
     SkinThickness: 0.025
@@ -261,22 +263,55 @@ MonoBehaviour:
     MergeGrowSpeed: 1.6
     SleepSpeed: 0.05
     SleepDelay: 1
+  queuePhysics:
+    FixedDelta: 0.008333334
+    ContactIterations: 4
+    MaxSubstepsPerFrame: 8
+    Gravity: -7
+    LinearDamping: 0.8
+    SkinStiffness: 240
+    SkinDamping: 7
+    AreaCompliance: 0.000005
+    EdgeStiffness: 0.2
+    MaxDeformation: 0.5
+    DeformationStiffness: 0.2
+    WallRestitution: 0.25
+    FloorFriction: 5
+    SkinThickness: 0.025
+    MaxSpeed: 25
+    MergeCooldown: 0.25
+    MergeGrowSpeed: 1.6
+    SleepSpeed: 0.05
+    SleepDelay: 1
+  queueSize: 4
   maxSpawnLevel: 3
-  dropCooldown: 0.45
+  maxQueueLevel: 4
+  queueFloorY: 4.2
+  queueHeight: 0.85
+  queueAspect: 2.6
+  queueSqueeze: 7
+  enterSpeed: 7
+  spawnInterval: 0.35
+  minShotSpeed: 6
+  maxShotSpeed: 20
+  minDragDistance: 0.25
+  maxDragDistance: 2.5
+  minDownAngle: 8
+  shotCooldown: 0.35
   maxBodies: 40
-  spawnY: 4.6
   shakeStrength: 1
+  showHelp: 0
   levelColors:
-  - {r: 0.35, g: 0.78, b: 1, a: 1}
-  - {r: 0.45, g: 0.85, b: 0.45, a: 1}
-  - {r: 1, g: 0.75, b: 0.25, a: 1}
-  - {r: 1, g: 0.48, b: 0.38, a: 1}
-  - {r: 0.9, g: 0.4, b: 0.72, a: 1}
-  - {r: 0.62, g: 0.48, b: 0.95, a: 1}
-  - {r: 0.25, g: 0.75, b: 0.7, a: 1}
-  - {r: 0.95, g: 0.35, b: 0.45, a: 1}
-  - {r: 0.4, g: 0.5, b: 0.9, a: 1}
-  - {r: 0.95, g: 0.85, b: 0.2, a: 1}
+  - {r: 0.5568628, g: 0.8627451, b: 0.8156863, a: 1}
+  - {r: 1, g: 0.78431374, b: 0.47058824, a: 1}
+  - {r: 0.6666667, g: 0.7058824, b: 0.972549, a: 1}
+  - {r: 0.78431374, g: 0.8627451, b: 0.47058824, a: 1}
+  - {r: 0.9607843, g: 0.56078434, b: 0.8117647, a: 1}
+  - {r: 0.47058824, g: 0.78431374, b: 0.9607843, a: 1}
+  - {r: 0.9411765, g: 0.6039216, b: 0.5019608, a: 1}
+  - {r: 0.65882355, g: 0.8784314, b: 0.65882355, a: 1}
+  - {r: 0.7764706, g: 0.627451, b: 0.9411765, a: 1}
+  - {r: 0.972549, g: 0.8627451, b: 0.43137255, a: 1}
 --- !u!4 &1898381781
 Transform:
   m_ObjectHideFlags: 0

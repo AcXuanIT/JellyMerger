@@ -3,19 +3,21 @@ using UnityEngine;
 
 namespace JellyMerger.SoftPhysics
 {
-    /// <summary>Dựng mesh cho một khối thạch: làm mượt biên, tô ear clipping, viền và số cấp độ.</summary>
+    /// <summary>Dựng mesh cho một khối thạch: làm mượt biên, tô ear clipping, viền chọn và số cấp độ.</summary>
     [RequireComponent(typeof(MeshFilter), typeof(MeshRenderer))]
     public sealed class SoftBlobView : MonoBehaviour
     {
-        private const float StrokeInner = 0.045f;
-        private const float StrokeOuter = 0.025f;
+        private const float EdgePadding = 0.012f;   // nới phần tô, chừa lại khe tối mảnh giữa các khối
+        private const float LabelSize = 0.034f;     // cỡ chữ số tối đa
+        private static readonly Color LabelColor = new Color(0.13f, 0.17f, 0.22f);
+        private const float OutlineWidth = 0.085f;
+
+        /// <summary>Vẽ thêm viền trắng phía trong mép khối (khối đang được chọn).</summary>
+        public bool Outline { get; set; }
 
         private Mesh _mesh;
         private Transform _label;
         private TextMesh _text;
-        private float _angle;
-        private float _angleVelocity;
-        private bool _hasAngle;
 
         private readonly List<Vector2> _contour = new List<Vector2>(128);
         private readonly List<Vector3> _vertices = new List<Vector3>(512);
@@ -24,7 +26,6 @@ namespace JellyMerger.SoftPhysics
         private readonly List<int> _remaining = new List<int>(128);
 
         private Color _fill;
-        private Color _stroke;
 
         public static SoftBlobView Create(Transform parent, Material material, Font font, int level, Color color, int sortingOrder)
         {
@@ -45,12 +46,8 @@ namespace JellyMerger.SoftPhysics
             meshRenderer.sharedMaterial = material;
             meshRenderer.sortingOrder = sortingOrder;
 
-            Color stroke = Color.Lerp(color, Color.black, 0.28f);
-            stroke.a = color.a;
             // Màu đỉnh không được Unity tự đổi sang Linear
-            bool linear = QualitySettings.activeColorSpace == ColorSpace.Linear;
-            _fill = linear ? color.linear : color;
-            _stroke = linear ? stroke.linear : stroke;
+            _fill = QualitySettings.activeColorSpace == ColorSpace.Linear ? color.linear : color;
 
             var labelObject = new GameObject("Label");
             _label = labelObject.transform;
@@ -59,49 +56,44 @@ namespace JellyMerger.SoftPhysics
             _text.font = font;
             _text.text = (1 << level).ToString();
             _text.fontSize = 96;
-            _text.fontStyle = FontStyle.Bold;
+            _text.fontStyle = FontStyle.Normal;
             _text.anchor = TextAnchor.MiddleCenter;
             _text.alignment = TextAlignment.Center;
-            _text.color = new Color(1f, 1f, 1f, color.a);
+            _text.color = QualitySettings.activeColorSpace == ColorSpace.Linear ? LabelColor.linear : LabelColor;
             var labelRenderer = labelObject.GetComponent<MeshRenderer>();
             labelRenderer.sharedMaterial = font.material;
             labelRenderer.sortingOrder = sortingOrder + 1;
         }
 
-        public void Render(SoftBlob blob, float deltaTime)
+        public void Render(SoftBlob blob)
         {
             BuildContour(blob.Points);
             _vertices.Clear();
             _colors.Clear();
             _triangles.Clear();
             AddFill();
-            AddStroke();
+            AddBand(0f, EdgePadding, _fill);
+            // Viền chọn nằm gọn bên trong mép khối nên không đè lên khối bên cạnh
+            if (Outline) AddBand(OutlineWidth - EdgePadding, EdgePadding, Color.white);
 
             _mesh.Clear();
             _mesh.SetVertices(_vertices);
             _mesh.SetColors(_colors);
             _mesh.SetTriangles(_triangles, 0);
 
-            UpdateLabel(blob, deltaTime);
+            UpdateLabel(blob);
         }
 
-        private void UpdateLabel(SoftBlob blob, float deltaTime)
+        // Chữ số luôn đứng thẳng, cỡ gần như đồng đều, chỉ thu nhỏ khi khối quá bé
+        private void UpdateLabel(SoftBlob blob)
         {
-            // Khoảng cách ngắn nhất từ tâm tới biên quyết định cỡ chữ
             float inner = float.MaxValue;
             for (int i = 0; i < _contour.Count; i++)
                 inner = Mathf.Min(inner, Vector2.Distance(blob.Center, _contour[i]));
 
-            // Số nhiều chữ số thì thu nhỏ lại
             float digits = Mathf.Max(1f, _text.text.Length * 0.65f);
-            _text.characterSize = inner * 0.11f / digits;
-
-            float target = blob.MaterialAngle * Mathf.Rad2Deg;
-            if (!_hasAngle || deltaTime <= 0f) { _angle = target; _hasAngle = true; }
-            else _angle = Mathf.SmoothDampAngle(_angle, target, ref _angleVelocity, 0.12f, Mathf.Infinity, deltaTime);
-
+            _text.characterSize = Mathf.Min(LabelSize, inner * 0.13f / digits);
             _label.localPosition = new Vector3(blob.Center.x, blob.Center.y, -0.01f);
-            _label.localRotation = Quaternion.Euler(0f, 0f, _angle);
         }
 
         // Chaikin 1 lần
@@ -160,7 +152,8 @@ namespace JellyMerger.SoftPhysics
             if (_remaining.Count == 3) AddTriangle(_remaining[0], _remaining[1], _remaining[2]);
         }
 
-        private void AddStroke()
+        // Dải nằm từ (biên - inner) tới (biên + outer) theo pháp tuyến ngoài
+        private void AddBand(float inner, float outer, Color color)
         {
             int n = _contour.Count;
             int start = _vertices.Count;
@@ -168,10 +161,10 @@ namespace JellyMerger.SoftPhysics
             {
                 Vector2 tangent = (_contour[(i + 1) % n] - _contour[(i + n - 1) % n]).normalized;
                 var normal = new Vector2(tangent.y, -tangent.x);
-                _vertices.Add(_contour[i] - normal * StrokeInner);
-                _vertices.Add(_contour[i] + normal * StrokeOuter);
-                _colors.Add(_stroke);
-                _colors.Add(_stroke);
+                _vertices.Add(_contour[i] - normal * inner);
+                _vertices.Add(_contour[i] + normal * outer);
+                _colors.Add(color);
+                _colors.Add(color);
             }
             for (int i = 0; i < n; i++)
             {
