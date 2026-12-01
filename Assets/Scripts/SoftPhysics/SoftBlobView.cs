@@ -11,6 +11,9 @@ namespace JellyMerger.SoftPhysics
         private const float LabelSize = 0.034f;     // cỡ chữ số tối đa
         private static readonly Color LabelColor = new Color(0.13f, 0.17f, 0.22f);
         private const float OutlineWidth = 0.085f;
+        private const float LabelSpin = 720f;       // số quay 2 vòng khi merge
+        private const float FlashRise = 0.1f;       // phần đầu hiệu ứng: chuyển sang trắng
+        private const float FlashHold = 0.35f;      // giữ trắng tới mốc này rồi trở về màu
 
         /// <summary>Vẽ thêm viền trắng phía trong mép khối (khối đang được chọn).</summary>
         public bool Outline { get; set; }
@@ -71,8 +74,10 @@ namespace JellyMerger.SoftPhysics
             _vertices.Clear();
             _colors.Clear();
             _triangles.Clear();
-            AddFill();
-            AddBand(0f, EdgePadding, _fill);
+            float progress = blob.MergeProgress;
+            Color fill = blob.IsMerging ? Color.Lerp(_fill, Color.white, Flash(progress)) : _fill;
+            AddFill(fill);
+            AddBand(0f, EdgePadding, fill);
             // Viền chọn nằm gọn bên trong mép khối nên không đè lên khối bên cạnh
             if (Outline) AddBand(OutlineWidth - EdgePadding, EdgePadding, Color.white);
 
@@ -82,9 +87,17 @@ namespace JellyMerger.SoftPhysics
             _mesh.SetTriangles(_triangles, 0);
 
             UpdateLabel(blob);
+            _label.localRotation = Quaternion.Euler(0f, 0f, -LabelSpin * Mathf.SmoothStep(0f, 1f, progress));
         }
 
-        // Chữ số luôn đứng thẳng, cỡ gần như đồng đều, chỉ thu nhỏ khi khối quá bé
+        // Độ trắng theo tiến độ hiệu ứng merge
+        private static float Flash(float progress)
+        {
+            if (progress < FlashRise) return progress / FlashRise;
+            return 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(FlashHold, 1f, progress));
+        }
+
+        // Chữ số đứng thẳng (trừ lúc merge), cỡ gần như đồng đều, chỉ thu nhỏ khi khối quá bé
         private void UpdateLabel(SoftBlob blob)
         {
             float inner = float.MaxValue;
@@ -109,14 +122,14 @@ namespace JellyMerger.SoftPhysics
             }
         }
 
-        private void AddFill()
+        private void AddFill(Color color)
         {
             int n = _contour.Count;
             _remaining.Clear();
             for (int i = 0; i < n; i++)
             {
                 _vertices.Add(_contour[i]);
-                _colors.Add(_fill);
+                _colors.Add(color);
                 _remaining.Add(i);
             }
 

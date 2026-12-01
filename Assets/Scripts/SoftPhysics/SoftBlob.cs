@@ -29,7 +29,6 @@ namespace JellyMerger.SoftPhysics
         public float Area;                        // diện tích có dấu (âm = bị lộn ngược)
         public float MaterialAngle;               // radian
         public float Growth = 1f;                 // < 1 khi vừa merge, tiến dần về 1
-        public float MergeCooldown;
         public bool IsEntering;                   // đang trượt vào từ ngoài, chưa bị thành bên chặn
         public bool LockUpright;                  // giữ hình nghỉ nằm ngang, không xoay
 
@@ -41,6 +40,47 @@ namespace JellyMerger.SoftPhysics
         public float Aspect { get; private set; } = 1f;
 
         public float TargetArea => RestArea * Growth * Growth;
+
+        private const float WobbleCycles = 3f;     // số nhịp rung trong một hiệu ứng merge
+        private float _mergeTime;
+        private float _mergeDuration;
+        private float _wobbleAmplitude;
+        private float _stretch = 1f;               // hệ số giãn theo trục merge, 1 = không rung
+        private Vector2 _mergeAxis = Vector2.right;
+
+        /// <summary>Đang chạy hiệu ứng merge, chưa được merge tiếp.</summary>
+        public bool IsMerging => _mergeTime < _mergeDuration;
+
+        /// <summary>Tiến độ hiệu ứng merge, 0 đến 1 (1 = đã xong hoặc không có).</summary>
+        public float MergeProgress => IsMerging ? _mergeTime / _mergeDuration : 1f;
+
+        public void StartMergeEffect(float duration, float wobbleAmplitude, Vector2 axis)
+        {
+            _mergeTime = 0f;
+            _mergeDuration = duration;
+            _wobbleAmplitude = wobbleAmplitude;
+            _mergeAxis = axis.sqrMagnitude > 1e-8f ? axis.normalized : Vector2.right;
+            _stretch = 1f;
+        }
+
+        internal void AdvanceMergeEffect(float dt)
+        {
+            if (!IsMerging) return;
+            _mergeTime = Mathf.Min(_mergeTime + dt, _mergeDuration);
+            float progress = MergeProgress;
+            float fade = (1f - progress) * (1f - progress);
+            // Biên mới đang kéo dài theo trục merge nên nhịp đầu co lại theo trục đó
+            _stretch = 1f - _wobbleAmplitude * fade * Mathf.Sin(progress * WobbleCycles * Mathf.PI * 2f);
+        }
+
+        /// <summary>Co giãn một vector theo nhịp rung, giữ nguyên diện tích.</summary>
+        internal Vector2 Wobble(Vector2 v)
+        {
+            if (_stretch == 1f) return v;
+            float along = Vector2.Dot(v, _mergeAxis);
+            Vector2 side = v - _mergeAxis * along;
+            return _mergeAxis * (along * _stretch) + side / _stretch;
+        }
 
         public SoftBlob(int id, int level, float radius, Vector2 center, Vector2 velocity, int particleCount)
         {
